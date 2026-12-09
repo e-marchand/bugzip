@@ -7,6 +7,15 @@ Measured on 845 real bug exports, the median bug is **76% shorter** (half of the
 80%). Big bugs shrink the most, so **89%** of all characters are removed across the 845. The
 description and every human comment are kept.
 
+> [!NOTE]
+> **Not everything is deleted: big blocks are moved to files.** Stack traces and very long texts
+> (merge-request or build logs, crash dumps, emails over 80 lines) are written to side files and
+> replaced by their path, e.g. `[stack, 53 lines -> /tmp/bugzip/ACI0106307/01-stack.txt]`.
+> A **local** assistant (Claude Code, Copilot in VS Code…) can open that file when it needs it.
+> A web chat can't, so paste the file too if it matters.
+> In the measures below, moved text counts as removed. It is 78 of the 845 bugs and about 1M of the
+> 26.8M characters removed, plus a single bug with a 12.5M-character dump.
+
 ![bugzip on 845 real bug exports: median 76% shorter, 89% of all characters removed](docs/stats.png)
 
 ## Installation on macOS (first time)
