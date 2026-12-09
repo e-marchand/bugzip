@@ -9,7 +9,7 @@ description and every human comment are kept.
 
 ![bugzip on 845 real bug exports: median 76% shorter, 89% of all characters removed](docs/stats.png)
 
-## Installation (first time)
+## Installation on macOS (first time)
 
 ```sh
 git clone https://github.com/e-marchand/bugzip.git ~/bugzip     # any folder works
@@ -38,12 +38,35 @@ Requirements: macOS 12 or later and `/usr/bin/python3` (Xcode Command Line Tools
 Update: `git pull`, nothing else to do. Uninstall: `./install.sh --uninstall`, then delete the
 shortcut in Shortcuts.app.
 
+## Installation on Windows (first time)
+
+In PowerShell:
+
+```powershell
+winget install Python.Python.3.12      # if Python 3 is not installed yet (no pip packages needed)
+git clone https://github.com/e-marchand/bugzip.git $HOME\bugzip
+cd $HOME\bugzip
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+`install.ps1` creates a **Bugzip** shortcut in the Start menu that runs `bugzip.py` from this folder
+with `pythonw.exe`, so no console window opens. The shortcut has the hotkey **`Ctrl+Alt+B`**; choose
+another with `-Hotkey "Ctrl+Alt+Z"`.
+
+- **Button**: Start › right-click **Bugzip** › **Pin to taskbar**.
+- If the hotkey does nothing, sign out and back in once. Windows loads hotkeys at login.
+- The clipboard is read and written with PowerShell's `Get-Clipboard` / `Set-Clipboard`. The result
+  appears as a notification in the corner of the screen.
+
+Update: `git pull`, nothing else to do. Uninstall:
+`powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall`.
+
 ## Usage
 
 | | |
 |---|---|
 | menu bar **Bugzip** / keyboard shortcut | clipboard → compressed clipboard, with a notification like `11200 -> 2400 chars (21%)` |
-| `bugzip` | same, from a terminal |
+| `bugzip` | same, from a terminal (Windows: `py bugzip.py`) |
 | `bugzip FILE.md` / `bugzip -` | print the result for a file / stdin, clipboard untouched |
 
 If the clipboard doesn't contain a bug export, it is left unchanged.
@@ -68,7 +91,8 @@ If the clipboard doesn't contain a bug export, it is left unchanged.
 - **4D error call chains** (pretty-printed JSON) become one line: `a:11 < b:12 [development]`.
 - **Big blocks**: stack traces (8+ lines that look like a stack) and any text over 80 lines are written
   to `/tmp/bugzip/<ACI>/NN-kind.txt` and replaced by `[stack, 42 lines -> /tmp/bugzip/…]`.
-  `/tmp` is emptied when the Mac restarts. Set `BUGZIP_OUT_DIR` to use another folder.
+  `/tmp` is emptied when the Mac restarts. On Windows the folder is `%TEMP%\bugzip`. Set
+  `BUGZIP_OUT_DIR` to use another folder.
 
 Settings (thresholds, keeping dates or names) are at the top of `bugzip.py`.
 

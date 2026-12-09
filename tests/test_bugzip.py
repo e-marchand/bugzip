@@ -74,6 +74,9 @@ class BugzipTest(unittest.TestCase):
     def test_original_report_duplicate_dropped(self):
         self.assertNotIn("Original", self.out)
 
+    def test_windows_line_endings(self):
+        self.assertEqual(bugzip.compress(self.src.replace("\n", "\r\n")), self.out)
+
     def test_not_a_bug(self):
         self.assertIsNone(bugzip.compress("just some text\n"))
 

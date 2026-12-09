@@ -14,10 +14,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+
+WINDOWS = sys.platform == "win32"
 
 # ---------------------------------------------------------------- settings
 
-OUT_DIR = os.environ.get("BUGZIP_OUT_DIR", "/tmp/bugzip")
+OUT_DIR = os.environ.get("BUGZIP_OUT_DIR") or (
+    os.path.join(tempfile.gettempdir(), "bugzip") if WINDOWS else "/tmp/bugzip")
 STACK_MIN_LINES = 8        # consecutive stack-looking lines before externalizing
 BODY_MAX_LINES = 80        # any body longer than this is externalized
 BODY_KEEP_LINES = 12       # lines kept inline when a body is externalized
@@ -341,6 +345,7 @@ def dedupe(lines, seen, drop_keys, blob=""):
 # ---------------------------------------------------------------- main
 
 def compress(text):
+    text = text.replace("\r\n", "\n").replace("\r", "\n")   # Windows clipboard
     fm, rest = parse_front_matter(text)
     bug = fm.get("bug_number", "")
     if not bug:
@@ -452,28 +457,74 @@ def compress(text):
     return "\n".join(out).strip() + "\n"
 
 
+# ---------------------------------------------------------------- platform: clipboard, notification
+
+NO_WINDOW = 0x08000000   # CREATE_NO_WINDOW: no console flash when run by pythonw.exe
+
+
+def powershell(script, **kw):
+    return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                          creationflags=NO_WINDOW, **kw)
+
+
+def get_clipboard():
+    if WINDOWS:
+        out = powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw",
+                         capture_output=True).stdout
+        return out.decode("utf-8", "replace")
+    env = dict(os.environ, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+    return subprocess.run(["pbpaste"], capture_output=True, env=env).stdout.decode("utf-8", "replace")
+
+
+def set_clipboard(text):
+    if WINDOWS:
+        # via a UTF-8 file: piping to PowerShell 5.1 would go through the ANSI code page
+        fd, path = tempfile.mkstemp(suffix=".txt", prefix="bugzip-")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        try:
+            powershell("Set-Clipboard -Value (Get-Content -Raw -Encoding UTF8 -LiteralPath '%s')"
+                       % path.replace("'", "''"), check=True)
+        finally:
+            os.remove(path)
+        return
+    env = dict(os.environ, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+    subprocess.run(["pbcopy"], input=text.encode("utf-8"), env=env, check=True)
+
+
 def notify(msg):
+    if WINDOWS:
+        script = ("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+                  "$n = New-Object System.Windows.Forms.NotifyIcon; "
+                  "$n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; "
+                  "$n.ShowBalloonTip(4000, 'bugzip', '%s', 'Info'); "
+                  "Start-Sleep -Seconds 5; $n.Dispose()" % msg.replace("'", "''"))
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                         creationflags=NO_WINDOW)   # not waited for: the script returns at once
+        return
     subprocess.run(["osascript", "-e", 'display notification "%s" with title "bugzip"'
                     % msg.replace('"', "'")], check=False)
 
 
 def main():
-    env = dict(os.environ, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
     args = sys.argv[1:]
     if args and args[0] in ("-h", "--help"):
         print(__doc__.strip())
         return
     if args:
+        for stream in (sys.stdin, sys.stdout):   # Windows consoles default to an ANSI code page
+            if stream and hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
         src = sys.stdin.read() if args[0] == "-" else open(args[0], encoding="utf-8").read()
         res = compress(src)
         sys.stdout.write(res if res is not None else src)
         return
-    src = subprocess.run(["pbpaste"], capture_output=True, env=env).stdout.decode("utf-8", "replace")
+    src = get_clipboard()
     res = compress(src)
     if res is None:
         notify("Clipboard is not a bug export: left unchanged")
         return
-    subprocess.run(["pbcopy"], input=res.encode("utf-8"), env=env, check=True)
+    set_clipboard(res)
     notify("%d -> %d chars (%d%%)" % (len(src), len(res), 100 * len(res) // max(len(src), 1)))
 
 
