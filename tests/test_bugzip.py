@@ -77,6 +77,42 @@ class BugzipTest(unittest.TestCase):
     def test_windows_line_endings(self):
         self.assertEqual(bugzip.compress(self.src.replace("\n", "\r\n")), self.out)
 
+    def test_batch_in_place_keeps_attachments_and_is_idempotent(self):
+        import contextlib
+        import io
+        import shutil
+        d = tempfile.mkdtemp(prefix="bugzip-batch-")
+        md = os.path.join(d, "ACI0000001.md")
+        shutil.copy(FIX, md)
+        os.makedirs(os.path.join(d, "ACI0000001"))
+        att = os.path.join(d, "ACI0000001", "attachment.zip")
+        open(att, "w").close()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bugzip.batch([d])
+            with open(md, encoding="utf-8") as f:
+                first = f.read()
+            bugzip.batch([d])                      # second run: skipped, nothing changes
+        with open(md, encoding="utf-8") as f:
+            self.assertEqual(f.read(), first)
+        self.assertIn("[stack, 9 lines -> ACI0000001/bugzip-01-stack.txt]", first)
+        self.assertTrue(os.path.exists(att))
+        self.assertTrue(os.path.exists(os.path.join(d, "ACI0000001", "bugzip-01-stack.txt")))
+
+    def test_batch_out_dir_mirrors_folders(self):
+        import contextlib
+        import io
+        src, out = tempfile.mkdtemp(), tempfile.mkdtemp()
+        os.makedirs(os.path.join(src, "team"))
+        with open(FIX, encoding="utf-8") as f, \
+                open(os.path.join(src, "team", "x.md"), "w", encoding="utf-8") as g:
+            g.write(f.read())
+        with contextlib.redirect_stdout(io.StringIO()):
+            bugzip.batch([src], out)
+        self.assertTrue(os.path.exists(os.path.join(out, "team", "x.md")))
+        self.assertTrue(os.path.exists(os.path.join(out, "team", "x", "bugzip-01-stack.txt")))
+        with open(os.path.join(src, "team", "x.md"), encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("---"))   # source untouched
+
     def test_not_a_bug(self):
         self.assertIsNone(bugzip.compress("just some text\n"))
 

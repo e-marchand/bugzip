@@ -4,10 +4,19 @@
   bugzip            read clipboard, compress, write back to clipboard (+ notification)
   bugzip FILE       compress FILE, print to stdout
   bugzip -          read stdin, print to stdout
+  bugzip -o OUT PATH...   batch: compressed copies of PATH (files or folders, *.md) under OUT
+  bugzip -i PATH...       batch: rewrite the files in place
+
+In batch mode, stack traces and other big blocks go next to each file, in a folder named
+after it: ACI0106307.md -> ACI0106307/bugzip-01-stack.txt (only bugzip-* files are touched
+there, so attachments already in that folder are safe). Files that are not bug exports,
+including already compressed ones, are skipped: running it twice is harmless.
 
 See README.md for what is removed and how to get a menu-bar button.
 """
+import argparse
 import difflib
+import glob
 import json
 import os
 import re
@@ -199,21 +208,38 @@ def similar(a, b):
 
 
 class Externalizer:
-    """writes big blocks to OUT_DIR/<bug>/NN-kind.txt and returns a pointer line"""
+    """Collects big blocks to write as <dir>/<prefix>NN-kind.txt; process() returns the text
+    with pointer lines. Nothing touches the disk before flush().
 
-    def __init__(self, bug):
-        self.dir = os.path.join(OUT_DIR, bug or "unknown")
+    own_dir=True: dir belongs to bugzip (e.g. /tmp/bugzip/ACI...) and is emptied on flush.
+    own_dir=False: dir may hold other files (attachments): only <prefix>* files are replaced.
+    link_base: pointers are written relative to this folder (default: absolute paths)."""
+
+    def __init__(self, dir, prefix="", own_dir=True, link_base=None):
+        self.dir, self.prefix, self.own_dir, self.link_base = dir, prefix, own_dir, link_base
         self.n = 0
+        self.pending = []
 
     def write(self, kind, text):
-        if self.n == 0 and os.path.isdir(self.dir):
-            shutil.rmtree(self.dir, ignore_errors=True)
-        os.makedirs(self.dir, exist_ok=True)
         self.n += 1
-        path = os.path.join(self.dir, "%02d-%s.txt" % (self.n, kind))
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text + "\n")
-        return path
+        name = "%s%02d-%s.txt" % (self.prefix, self.n, kind)
+        self.pending.append((name, text))
+        path = os.path.join(self.dir, name)
+        return os.path.relpath(path, self.link_base).replace(os.sep, "/") if self.link_base else path
+
+    def flush(self):
+        if self.own_dir:
+            shutil.rmtree(self.dir, ignore_errors=True)
+        else:
+            for old in glob.glob(os.path.join(glob.escape(self.dir), self.prefix + "*.txt")):
+                os.remove(old)
+        if self.pending:
+            os.makedirs(self.dir, exist_ok=True)
+            for name, text in self.pending:
+                with open(os.path.join(self.dir, name), "w", encoding="utf-8") as f:
+                    f.write(text + "\n")
+        elif not self.own_dir and os.path.isdir(self.dir) and not os.listdir(self.dir):
+            os.rmdir(self.dir)
 
     def process(self, text, label):
         lines = text.splitlines()
@@ -344,7 +370,9 @@ def dedupe(lines, seen, drop_keys, blob=""):
 
 # ---------------------------------------------------------------- main
 
-def compress(text):
+def compress(text, ext=None):
+    """Compressed text, or None if text is not a bug export. Big blocks: with ext=None they are
+    written at once under OUT_DIR/<bug>/; with an Externalizer, the caller calls ext.flush()."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")   # Windows clipboard
     fm, rest = parse_front_matter(text)
     bug = fm.get("bug_number", "")
@@ -356,7 +384,9 @@ def compress(text):
     secs = split_sections(rest)
     sec = dict(secs)
     title = fm.get("title") or unescape_md(strip_fence(sec.get("Summary", "")).strip())
-    ext = Externalizer(bug)
+    own_ext = ext is None
+    if own_ext:
+        ext = Externalizer(os.path.join(OUT_DIR, bug))
 
     def g(k):
         v = fm.get(k, "")
@@ -454,6 +484,8 @@ def compress(text):
         out += [""] + meta
     if hist:
         out += ["", "## History"] + hist
+    if own_ext:
+        ext.flush()
     return "\n".join(out).strip() + "\n"
 
 
@@ -506,16 +538,70 @@ def notify(msg):
                     % msg.replace('"', "'")], check=False)
 
 
+# ---------------------------------------------------------------- batch
+
+def collect_md(paths):
+    files = []
+    for p in paths:
+        if os.path.isdir(p):
+            files += [(f, os.path.relpath(f, p)) for f in
+                      sorted(glob.glob(os.path.join(glob.escape(p), "**", "*.md"), recursive=True))]
+        elif os.path.isfile(p):
+            files.append((p, os.path.basename(p)))
+        else:
+            sys.exit("bugzip: no such file or folder: %s" % p)
+    return files
+
+
+def batch(paths, out_dir=None):
+    """Compress every *.md in paths, into out_dir (mirroring folders) or in place."""
+    done = skipped = tin = tout = 0
+    for src_path, rel in collect_md(paths):
+        dst = os.path.join(out_dir, rel) if out_dir else src_path
+        with open(src_path, encoding="utf-8", errors="replace") as f:
+            src = f.read()
+        base = os.path.dirname(os.path.abspath(dst))
+        stem = os.path.splitext(os.path.basename(dst))[0]
+        ext = Externalizer(os.path.join(base, stem), prefix="bugzip-", own_dir=False, link_base=base)
+        res = compress(src, ext)
+        if res is None:
+            skipped += 1
+            continue
+        os.makedirs(base, exist_ok=True)
+        ext.flush()
+        with open(dst, "w", encoding="utf-8", newline="\n") as f:
+            f.write(res)
+        done += 1
+        tin += len(src)
+        tout += len(res)
+    print("%d compressed, %d skipped (not a bug export or already compressed)" % (done, skipped))
+    if done:
+        print("%d -> %d chars (%d%% removed)%s" % (tin, tout, round(100 * (1 - tout / tin)),
+                                                  "" if out_dir is None else ", written to " + out_dir))
+
+
 def main():
-    args = sys.argv[1:]
-    if args and args[0] in ("-h", "--help"):
-        print(__doc__.strip())
+    ap = argparse.ArgumentParser(prog="bugzip", description=__doc__.strip(),
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("paths", nargs="*", help="FILE or '-' (print result), or files/folders with -o/-i")
+    ap.add_argument("-o", "--out", metavar="DIR", help="batch: write compressed copies under DIR")
+    ap.add_argument("-i", "--in-place", action="store_true", help="batch: rewrite the files in place")
+    a = ap.parse_args()
+
+    if a.out or a.in_place:
+        if a.out and a.in_place:
+            ap.error("choose -o DIR or -i, not both")
+        if not a.paths:
+            ap.error("give the files or folders to compress")
+        batch(a.paths, a.out)
         return
-    if args:
+    if a.paths:
+        if len(a.paths) > 1 or os.path.isdir(a.paths[0]):
+            ap.error("several files or a folder: use -o DIR (copies) or -i (in place)")
         for stream in (sys.stdin, sys.stdout):   # Windows consoles default to an ANSI code page
             if stream and hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
-        src = sys.stdin.read() if args[0] == "-" else open(args[0], encoding="utf-8").read()
+        src = sys.stdin.read() if a.paths[0] == "-" else open(a.paths[0], encoding="utf-8").read()
         res = compress(src)
         sys.stdout.write(res if res is not None else src)
         return

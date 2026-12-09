@@ -68,8 +68,28 @@ Update: `git pull`, nothing else to do. Uninstall:
 | menu bar **Bugzip** / keyboard shortcut | clipboard → compressed clipboard, with a notification like `11200 -> 2400 chars (21%)` |
 | `bugzip` | same, from a terminal (Windows: `py bugzip.py`) |
 | `bugzip FILE.md` / `bugzip -` | print the result for a file / stdin, clipboard untouched |
+| `bugzip -o DIR PATH…` / `bugzip -i PATH…` | a whole folder: copies under DIR / in place (below) |
 
 If the clipboard doesn't contain a bug export, it is left unchanged.
+
+### A whole folder of exports
+
+```sh
+bugzip -o ~/bugs-small ~/bugs      # compressed copies under ~/bugs-small, same sub-folders
+bugzip -i ~/bugs                   # rewrite the files in place (no undo: keep a copy or use git)
+```
+
+Paths can be files or folders; folders are searched recursively for `*.md`. Big blocks such as stack
+traces go next to each file, in a folder named after it, and the pointer in the .md is relative:
+
+```
+ACI0106307.md                    [stack, 53 lines -> ACI0106307/bugzip-01-stack.txt]
+ACI0106307/bugzip-01-stack.txt
+ACI0106307/attachment.zip        already there: untouched, bugzip only replaces its bugzip-* files
+```
+
+Files that aren't bug exports, including ones already compressed, are skipped, so running
+it twice is harmless.
 
 ## What it removes
 
